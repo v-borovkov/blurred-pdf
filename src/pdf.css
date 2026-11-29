@@ -1,5 +1,5 @@
 window.blurred-pdf-window { background-color: transparent; }
-.pdf-root-box { padding: 39px 34px 28px 34px; }
+.pdf-root-box { padding: 41px 34px 28px 34px; }
 .pdf-title { font-size: 14px; font-weight: 800; color: #F4F7FC; }
 .pdf-meta-lbl { font-size: 12px; font-weight: 700; color: rgba(242, 245, 252, 0.80); }
 button.pdf-win-btn {
