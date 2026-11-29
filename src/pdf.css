@@ -1,0 +1,46 @@
+window.blurred-pdf-window { background-color: transparent; }
+.pdf-root-box { padding: 39px 34px 28px 34px; }
+.pdf-title { font-size: 14px; font-weight: 800; color: #F4F7FC; }
+.pdf-meta-lbl { font-size: 12px; font-weight: 700; color: rgba(242, 245, 252, 0.80); }
+button.pdf-win-btn {
+min-height: 30px; min-width: 30px; padding: 0;
+border: 2px solid transparent; border-radius: 999px;
+background-color: #3a4152;
+background-image: linear-gradient(145deg, #4e586e 0%, #313847 100%),
+linear-gradient(145deg, rgba(135, 150, 178, 0.55) 0%, rgba(28, 33, 44, 0.85) 100%);
+background-origin: border-box; background-clip: padding-box, border-box;
+box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.22), 2px 3px 6px rgba(12, 15, 22, 0.45);
+}
+button.pdf-win-btn:hover {
+background-image: linear-gradient(145deg, #566178 0%, #3a4254 100%),
+linear-gradient(145deg, @accent_start 0%, @accent_mid 55%, @accent_end 100%);
+}
+.pdf-win-ctrl > button.pdf-win-btn:first-child image { color: #f0a52a; }
+.pdf-win-ctrl > button.pdf-win-btn:nth-child(2) image { color: #2ecc71; }
+.pdf-win-ctrl > button.pdf-win-btn:last-child image { color: #ff5f56; }
+button.pdf-pill-btn {
+border-radius: 999px; padding: 5px 13px; font-size: 12px; font-weight: 700; color: #F4F7FC;
+border: 2px solid transparent; background-color: #3a4152;
+background-image: linear-gradient(145deg, #4e586e 0%, #313847 100%),
+linear-gradient(145deg, rgba(135, 150, 178, 0.55) 0%, rgba(28, 33, 44, 0.85) 100%);
+background-origin: border-box; background-clip: padding-box, border-box;
+box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.22), 2px 3px 6px rgba(12, 15, 22, 0.45);
+}
+button.pdf-pill-btn:hover {
+background-image: linear-gradient(145deg, #566178 0%, #3a4254 100%),
+linear-gradient(145deg, @accent_start 0%, @accent_mid 55%, @accent_end 100%);
+}
+button.pdf-primary-btn {
+border-radius: 999px; padding: 5px 15px; font-size: 12px; font-weight: 800; color: #ffffff;
+border: 2px solid transparent;
+background-image: linear-gradient(135deg, @accent_start 0%, @accent_mid 55%, @accent_end 100%),
+linear-gradient(135deg, rgba(255, 255, 255, 0.45) 0%, @accent_end 100%);
+background-origin: border-box; background-clip: padding-box, border-box;
+}
+window.theme-light .pdf-title, window.theme-light button.pdf-pill-btn { color: #181C24; }
+window.theme-light .pdf-meta-lbl { color: rgba(24, 28, 36, 0.78); }
+window.theme-light button.pdf-pill-btn, window.theme-light button.pdf-win-btn {
+background-color: #eef1f7;
+background-image: linear-gradient(145deg, #ffffff 0%, #e4e8f0 100%),
+linear-gradient(145deg, rgba(160, 172, 194, 0.70) 0%, rgba(110, 122, 146, 0.85) 100%);
+}

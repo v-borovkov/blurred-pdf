@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Blurred PDF
+Comment=Frosted Superellipse PDF Viewer & Signature Tool
+Exec=blurred_pdf %f
+Icon=/usr/local/share/icons/hicolor/scalable/apps/blurred_pdf.svg
+MimeType=application/pdf;
+Categories=Office;Viewer;
+Terminal=false
+StartupWMClass=com.github.blurredpdf

@@ -1,0 +1,66 @@
+#ifndef PDF_H
+#define PDF_H
+
+#include <gtk/gtk.h>
+#include <poppler.h>
+#include <cairo-pdf.h>
+#include "blurred_theme.h"
+
+typedef struct {
+    GtkApplication *app;
+    GtkWidget *window;
+    GtkWidget *scroll_win;
+    GtkWidget *page_canvas;
+    GtkWidget *page_label;
+    GtkWidget *zoom_label;
+    GtkWidget *title_label;
+    GtkWidget *mode_btn;
+    GtkWidget *sign_btn;
+    GtkWidget *export_btn;
+    GtkWidget *sig_controls_box;
+
+    PopplerDocument *doc;
+    char *current_path;
+    int num_pages;
+    int current_page;
+    double zoom;
+    gboolean single_page_mode;
+
+    /* Interactive Signature Overlay State */
+    cairo_surface_t *sig_surface;
+    gboolean sig_placed;
+    int sig_page;
+    double sig_norm_x;
+    double sig_norm_y;
+    double sig_scale;
+
+    /* Drag state for moving signature on page */
+    gboolean dragging_sig;
+    double drag_start_x;
+    double drag_start_y;
+    double drag_orig_norm_x;
+    double drag_orig_norm_y;
+
+    /* Signature Pad Dialog state */
+    cairo_surface_t *pad_surface;
+    GdkRGBA pad_ink_color;
+    gboolean pad_drawing;
+    double pad_last_x;
+    double pad_last_y;
+} PdfState;
+
+/* pdf_squircle.c */
+void on_draw_pdf_chrome(GtkDrawingArea *area, cairo_t *cr, int width, int height, gpointer data);
+
+/* pdf_doc.c */
+gboolean pdf_load_file(PdfState *state, const char *path, GError **error);
+int pdf_compute_total_height(PdfState *state, int viewport_w);
+void pdf_render_current_page(PdfState *state, cairo_t *cr, int width, int height);
+gboolean pdf_export_signed(PdfState *state, const char *out_path, GError **error);
+void pdf_doc_cleanup(PdfState *state);
+
+/* pdf_ui.c */
+void activate_pdf(GtkApplication *app, gpointer user_data);
+void pdf_open_path_from_cli(GtkApplication *app, const char *path);
+
+#endif

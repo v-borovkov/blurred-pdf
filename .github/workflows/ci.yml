@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  lint-and-sanitize:
+    name: Static Analysis & ASan/UBSan Tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build & test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config cppcheck \
+            libgtk-4-dev libpoppler-glib-dev libglib2.0-dev \
+            xvfb xauth fonts-dejavu-core
+
+      - uses: actions/checkout@v4
+        with:
+          repository: wmww/gtk4-layer-shell
+          path: gtk4-layer-shell
+
+      - name: Build & install gtk4-layer-shell from source
+        run: |
+          sudo apt-get install -y --no-install-recommends meson ninja-build valac libwayland-dev wayland-protocols
+          meson setup gtk4-layer-shell/build gtk4-layer-shell --prefix=/usr -Ddocs=false -Dexamples=false -Dtests=false -Dintrospection=false -Dvapi=false
+          ninja -C gtk4-layer-shell/build
+          sudo ninja -C gtk4-layer-shell/build install
+          sudo ldconfig
+          rm -rf gtk4-layer-shell
+
+      - name: Run cppcheck
+        run: |
+          cppcheck --enable=warning,style,performance,portability \
+            --std=c17 --error-exitcode=1 \
+            -D'g_assert_cmpstr(s1,cmp,s2)=((void)(s1),(void)(s2))' \
+            -D'g_assert_cmpint(n1,cmp,n2)=((void)(n1),(void)(n2))' \
+            -D'g_assert_cmpuint(n1,cmp,n2)=((void)(n1),(void)(n2))' \
+            -D'g_assert_cmpfloat(n1,cmp,n2)=((void)(n1),(void)(n2))' \
+            -D'g_assert_cmpfloat_with_epsilon(n1,n2,eps)=' \
+            --suppress=missingIncludeSystem \
+            --suppress=unusedFunction \
+            src/ tests/
+
+      - name: Build & run ASan/UBSan test suite
+        run: |
+          make sanitize
+          make test
