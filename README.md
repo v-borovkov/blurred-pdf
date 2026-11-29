@@ -1,5 +1,7 @@
 # Blurred PDF
 
+> **Note:** Blurred PDF is currently in **alpha**. While core features and automated tests are in place, please report any compositor-specific quirks or edge cases via GitHub Issues.
+
 Hardware-accelerated frosted superellipse PDF viewer and interactive signature tool for the **Blurred Desktop Suite** on Wayfire/Wayland.
 
 ## Features
