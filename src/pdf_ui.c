@@ -526,6 +526,134 @@ static void load_pdf_css(void)
     g_object_unref(provider);
 }
 
+/* --- 8-Way Borderless Window Edge Resize --- */
+static gboolean detect_resize_edge(GtkWidget *window, double x, double y, GdkSurfaceEdge *out_edge)
+{
+    int w = gtk_widget_get_width(window);
+    int h = gtk_widget_get_height(window);
+    const double margin = 24.0;
+
+    if (gtk_window_is_maximized(GTK_WINDOW(window)))
+        return FALSE;
+
+    gboolean left = (x >= 0 && x <= margin);
+    gboolean right = (x >= w - margin && x <= w);
+    gboolean top = (y >= 0 && y <= margin);
+    gboolean bottom = (y >= h - margin && y <= h);
+
+    if (top && left)     { *out_edge = GDK_SURFACE_EDGE_NORTH_WEST; return TRUE; }
+    if (top && right)    { *out_edge = GDK_SURFACE_EDGE_NORTH_EAST; return TRUE; }
+    if (bottom && left)  { *out_edge = GDK_SURFACE_EDGE_SOUTH_WEST; return TRUE; }
+    if (bottom && right) { *out_edge = GDK_SURFACE_EDGE_SOUTH_EAST; return TRUE; }
+    if (left)            { *out_edge = GDK_SURFACE_EDGE_WEST;       return TRUE; }
+    if (right)           { *out_edge = GDK_SURFACE_EDGE_EAST;       return TRUE; }
+    if (top)             { *out_edge = GDK_SURFACE_EDGE_NORTH;      return TRUE; }
+    if (bottom)          { *out_edge = GDK_SURFACE_EDGE_SOUTH;      return TRUE; }
+    return FALSE;
+}
+
+static const char *cursor_name_for_edge(GdkSurfaceEdge edge)
+{
+    switch (edge)
+    {
+    case GDK_SURFACE_EDGE_NORTH_WEST: return "nw-resize";
+    case GDK_SURFACE_EDGE_SOUTH_EAST: return "se-resize";
+    case GDK_SURFACE_EDGE_NORTH_EAST: return "ne-resize";
+    case GDK_SURFACE_EDGE_SOUTH_WEST: return "sw-resize";
+    case GDK_SURFACE_EDGE_WEST:       return "w-resize";
+    case GDK_SURFACE_EDGE_EAST:       return "e-resize";
+    case GDK_SURFACE_EDGE_NORTH:      return "n-resize";
+    case GDK_SURFACE_EDGE_SOUTH:      return "s-resize";
+    default:                          return "default";
+    }
+}
+
+static const char *active_resize_cursor_name = NULL;
+
+static void apply_resize_cursor_at(GtkWidget *overlay, double x, double y)
+{
+    GtkWidget *window = gtk_widget_get_ancestor(overlay, GTK_TYPE_WINDOW);
+    if (!window)
+        return;
+
+    GtkNative *native = gtk_widget_get_native(window);
+    GdkSurface *surface = native ? gtk_native_get_surface(native) : NULL;
+
+    graphene_point_t pt_in = GRAPHENE_POINT_INIT((float)x, (float)y);
+    graphene_point_t pt_win;
+    if (!gtk_widget_compute_point(overlay, window, &pt_in, &pt_win))
+        pt_win = pt_in;
+
+    GdkSurfaceEdge edge;
+    if (detect_resize_edge(window, pt_win.x, pt_win.y, &edge))
+    {
+        const char *cname = cursor_name_for_edge(edge);
+        gtk_widget_set_cursor_from_name(window, cname);
+        gtk_widget_set_cursor_from_name(overlay, cname);
+        if (surface && g_strcmp0(active_resize_cursor_name, cname) != 0)
+        {
+            GdkCursor *cursor = gdk_cursor_new_from_name(cname, NULL);
+            if (cursor)
+            {
+                gdk_surface_set_cursor(surface, cursor);
+                g_object_unref(cursor);
+            }
+            active_resize_cursor_name = cname;
+        }
+    }
+    else if (active_resize_cursor_name != NULL)
+    {
+        gtk_widget_set_cursor_from_name(window, NULL);
+        gtk_widget_set_cursor_from_name(overlay, NULL);
+        if (surface)
+            gdk_surface_set_cursor(surface, NULL);
+        active_resize_cursor_name = NULL;
+    }
+}
+
+static void on_pdf_pointer_motion(GtkEventControllerMotion *c, double x, double y, gpointer u)
+{
+    (void)c;
+    apply_resize_cursor_at(GTK_WIDGET(u), x, y);
+}
+
+static void on_pdf_pointer_leave(GtkEventControllerMotion *c, gpointer u)
+{
+    (void)c;
+    GtkWidget *overlay = GTK_WIDGET(u);
+    GtkWidget *window = gtk_widget_get_ancestor(overlay, GTK_TYPE_WINDOW);
+    if (window)
+    {
+        gtk_widget_set_cursor_from_name(window, NULL);
+        GtkNative *native = gtk_widget_get_native(window);
+        GdkSurface *surface = native ? gtk_native_get_surface(native) : NULL;
+        if (surface)
+            gdk_surface_set_cursor(surface, NULL);
+    }
+    gtk_widget_set_cursor_from_name(overlay, NULL);
+    active_resize_cursor_name = NULL;
+}
+
+static void on_pdf_border_pressed(GtkGestureClick *gesture, int n_press, double x, double y, gpointer user_data)
+{
+    (void)n_press;
+    GtkWidget *window = GTK_WIDGET(user_data);
+    GdkSurfaceEdge edge;
+    if (detect_resize_edge(window, x, y, &edge))
+    {
+        GtkNative *native = gtk_widget_get_native(window);
+        GdkSurface *surface = gtk_native_get_surface(native);
+        GdkEvent *event = gtk_gesture_get_last_event(GTK_GESTURE(gesture), NULL);
+        if (GDK_IS_TOPLEVEL(surface) && event != NULL)
+        {
+            GdkDevice *device = gdk_event_get_device(event);
+            guint32 timestamp = gdk_event_get_time(event);
+            gdk_toplevel_begin_resize(GDK_TOPLEVEL(surface), edge, device, GDK_BUTTON_PRIMARY, x, y, timestamp);
+            gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+        }
+    }
+}
+
 void activate_pdf(GtkApplication *app, gpointer user_data)
 {
     (void)user_data;
@@ -546,7 +674,20 @@ void activate_pdf(GtkApplication *app, gpointer user_data)
     state->window = win;
     g_signal_connect(win, "destroy", G_CALLBACK(on_pdf_destroy), state);
 
+    active_resize_cursor_name = NULL;
     GtkWidget *overlay = gtk_overlay_new();
+    GtkEventController *motion_ctrl = gtk_event_controller_motion_new();
+    gtk_event_controller_set_propagation_phase(motion_ctrl, GTK_PHASE_CAPTURE);
+    g_signal_connect(motion_ctrl, "motion", G_CALLBACK(on_pdf_pointer_motion), overlay);
+    g_signal_connect(motion_ctrl, "leave", G_CALLBACK(on_pdf_pointer_leave), overlay);
+    gtk_widget_add_controller(overlay, motion_ctrl);
+
+    GtkGesture *resize_click = gtk_gesture_click_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(resize_click), GDK_BUTTON_PRIMARY);
+    gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(resize_click), GTK_PHASE_CAPTURE);
+    g_signal_connect(resize_click, "pressed", G_CALLBACK(on_pdf_border_pressed), win);
+    gtk_widget_add_controller(overlay, GTK_EVENT_CONTROLLER(resize_click));
+
     GtkWidget *bg = gtk_drawing_area_new();
     gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(bg), on_draw_pdf_chrome, NULL, NULL);
     blurred_theme_register_canvas(bg);
@@ -558,6 +699,7 @@ void activate_pdf(GtkApplication *app, gpointer user_data)
     /* Concave Frosted Header Bar */
     GtkWidget *wh = gtk_window_handle_new();
     GtkWidget *header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_margin_top(header, 27);
     gtk_widget_set_margin_start(header, 16);
     gtk_widget_set_margin_end(header, 16);
 
