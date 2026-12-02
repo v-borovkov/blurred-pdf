@@ -1,6 +1,25 @@
 #include "pdf.h"
 #include <math.h>
 
+static void pdf_clear_page_cache(PdfState *state)
+{
+    if (!state)
+        return;
+    for (int i = 0; i < PDF_CACHE_SLOTS; i++)
+    {
+        if (state->cache[i].surface)
+        {
+            cairo_surface_destroy(state->cache[i].surface);
+            state->cache[i].surface = NULL;
+        }
+        state->cache[i].page_idx = -1;
+        state->cache[i].width_px = 0;
+        state->cache[i].height_px = 0;
+        state->cache[i].last_used = 0;
+    }
+    state->cache_clock = 0;
+}
+
 gboolean pdf_load_file(PdfState *state, const char *path, GError **error)
 {
     if (!state || !path)
@@ -15,16 +34,56 @@ gboolean pdf_load_file(PdfState *state, const char *path, GError **error)
     if (!doc)
         return FALSE;
 
+    pdf_clear_page_cache(state);
     if (state->doc)
         g_object_unref(state->doc);
     g_free(state->current_path);
+    g_free(state->page_widths);
+    g_free(state->page_heights);
 
     state->doc = doc;
     state->current_path = g_strdup(path);
     state->num_pages = poppler_document_get_n_pages(doc);
     state->current_page = 0;
     state->sig_placed = FALSE;
+
+    if (state->num_pages > 0)
+    {
+        state->page_widths = g_new0(double, state->num_pages);
+        state->page_heights = g_new0(double, state->num_pages);
+        for (int i = 0; i < state->num_pages; i++)
+        {
+            double pw = 595.0, ph = 842.0;
+            PopplerPage *page = poppler_document_get_page(doc, i);
+            if (page)
+            {
+                poppler_page_get_size(page, &pw, &ph);
+                g_object_unref(page);
+            }
+            state->page_widths[i] = MAX(1.0, pw);
+            state->page_heights[i] = MAX(1.0, ph);
+        }
+    }
+    else
+    {
+        state->page_widths = NULL;
+        state->page_heights = NULL;
+    }
     return TRUE;
+}
+
+static void get_cached_page_dims(const PdfState *state, int idx, double *pw, double *ph)
+{
+    if (state && state->page_widths && state->page_heights && idx >= 0 && idx < state->num_pages)
+    {
+        *pw = state->page_widths[idx];
+        *ph = state->page_heights[idx];
+    }
+    else
+    {
+        *pw = 595.0;
+        *ph = 842.0;
+    }
 }
 
 int pdf_compute_total_height(PdfState *state, int viewport_w)
@@ -37,39 +96,90 @@ int pdf_compute_total_height(PdfState *state, int viewport_w)
 
     if (state->single_page_mode)
     {
-        PopplerPage *page = poppler_document_get_page(state->doc, state->current_page);
-        double pw = 595.0, ph = 842.0;
-        if (page)
-        {
-            poppler_page_get_size(page, &pw, &ph);
-            g_object_unref(page);
-        }
-        double scale = target_w / pw;
-        return (int)(ph * scale + 36.0);
+        double pw, ph;
+        get_cached_page_dims(state, state->current_page, &pw, &ph);
+        return (int)(ph * (target_w / pw) + 36.0);
     }
 
     double total_h = 18.0;
     for (int i = 0; i < state->num_pages; i++)
     {
-        PopplerPage *page = poppler_document_get_page(state->doc, i);
-        double pw = 595.0, ph = 842.0;
-        if (page)
-        {
-            poppler_page_get_size(page, &pw, &ph);
-            g_object_unref(page);
-        }
-        double scale = target_w / pw;
-        total_h += ph * scale + gap;
+        double pw, ph;
+        get_cached_page_dims(state, i, &pw, &ph);
+        total_h += ph * (target_w / pw) + gap;
     }
     return (int)total_h;
 }
 
-static void render_single_sheet(PdfState *state, cairo_t *cr, int page_idx,
-                                double px, double py, double rw, double rh, double scale)
+static cairo_surface_t *get_or_render_cached_page(PdfState *state, int page_idx, int w_px, int h_px)
 {
-    const BlurredSharedTheme *bt = blurred_theme_get();
+    if (!state || !state->doc || w_px <= 0 || h_px <= 0)
+        return NULL;
+
+    state->cache_clock++;
+
+    /* 1. Fast LRU hit check */
+    int victim = 0;
+    guint64 oldest = G_MAXUINT64;
+    for (int i = 0; i < PDF_CACHE_SLOTS; i++)
+    {
+        PdfPageCacheSlot *slot = &state->cache[i];
+        if (slot->surface && slot->page_idx == page_idx &&
+            slot->width_px == w_px && slot->height_px == h_px)
+        {
+            slot->last_used = state->cache_clock;
+            return slot->surface;
+        }
+        if (!slot->surface)
+        {
+            victim = i;
+            oldest = 0;
+        }
+        else if (slot->last_used < oldest)
+        {
+            oldest = slot->last_used;
+            victim = i;
+        }
+    }
+
+    /* 2. Cache miss: rasterize once into an offscreen ARGB32/RGB24 image surface */
     PopplerPage *page = poppler_document_get_page(state->doc, page_idx);
     if (!page)
+        return NULL;
+
+    double pw, ph;
+    get_cached_page_dims(state, page_idx, &pw, &ph);
+
+    cairo_surface_t *surf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, w_px, h_px);
+    cairo_t *pcr = cairo_create(surf);
+    cairo_set_source_rgb(pcr, 1.0, 1.0, 1.0);
+    cairo_paint(pcr);
+    cairo_scale(pcr, (double)w_px / pw, (double)h_px / ph);
+    poppler_page_render(page, pcr);
+    cairo_destroy(pcr);
+    cairo_surface_flush(surf);
+    g_object_unref(page);
+
+    PdfPageCacheSlot *dst = &state->cache[victim];
+    if (dst->surface)
+        cairo_surface_destroy(dst->surface);
+    dst->surface = surf;
+    dst->page_idx = page_idx;
+    dst->width_px = w_px;
+    dst->height_px = h_px;
+    dst->last_used = state->cache_clock;
+    return surf;
+}
+
+static void render_single_sheet(PdfState *state, cairo_t *cr, int page_idx,
+                                double px, double py, double rw, double rh)
+{
+    const BlurredSharedTheme *bt = blurred_theme_get();
+    int w_px = MAX(1, (int)round(rw));
+    int h_px = MAX(1, (int)round(rh));
+
+    cairo_surface_t *cached = get_or_render_cached_page(state, page_idx, w_px, h_px);
+    if (!cached)
         return;
 
     cairo_save(cr);
@@ -77,14 +187,8 @@ static void render_single_sheet(PdfState *state, cairo_t *cr, int page_idx,
     cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.32);
     cairo_fill(cr);
 
-    cairo_rectangle(cr, px, py, rw, rh);
-    cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
-    cairo_fill_preserve(cr);
-    cairo_clip(cr);
-
-    cairo_translate(cr, px, py);
-    cairo_scale(cr, scale, scale);
-    poppler_page_render(page, cr);
+    cairo_set_source_surface(cr, cached, round(px), round(py));
+    cairo_paint(cr);
     cairo_restore(cr);
 
     if (state->sig_placed && state->sig_surface && state->sig_page == page_idx)
@@ -114,8 +218,6 @@ static void render_single_sheet(PdfState *state, cairo_t *cr, int page_idx,
             cairo_restore(cr);
         }
     }
-
-    g_object_unref(page);
 }
 
 void pdf_render_current_page(PdfState *state, cairo_t *cr, int width, int height)
@@ -124,7 +226,6 @@ void pdf_render_current_page(PdfState *state, cairo_t *cr, int width, int height
         return;
 
     const BlurredSharedTheme *bt = blurred_theme_get();
-    cairo_set_antialias(cr, CAIRO_ANTIALIAS_BEST);
 
     if (!state->doc || state->num_pages <= 0)
     {
@@ -150,23 +251,17 @@ void pdf_render_current_page(PdfState *state, cairo_t *cr, int width, int height
 
     if (state->single_page_mode)
     {
-        PopplerPage *page = poppler_document_get_page(state->doc, state->current_page);
-        double pw = 595.0, ph = 842.0;
-        if (page)
-        {
-            poppler_page_get_size(page, &pw, &ph);
-            g_object_unref(page);
-        }
+        double pw, ph;
+        get_cached_page_dims(state, state->current_page, &pw, &ph);
         double scale = target_w / pw;
         double rw = pw * scale;
         double rh = ph * scale;
         double px = MAX(16.0, ((double)width - rw) / 2.0);
         double py = MAX(14.0, ((double)height - rh) / 2.0);
-        render_single_sheet(state, cr, state->current_page, px, py, rw, rh, scale);
+        render_single_sheet(state, cr, state->current_page, px, py, rw, rh);
         return;
     }
 
-    /* Continuous vertical stack fitted to window width */
     double scroll_y = 0.0;
     double vp_h = (double)height;
     if (state->scroll_win)
@@ -183,21 +278,15 @@ void pdf_render_current_page(PdfState *state, cairo_t *cr, int width, int height
     double cur_y = 18.0;
     for (int i = 0; i < state->num_pages; i++)
     {
-        PopplerPage *page = poppler_document_get_page(state->doc, i);
-        double pw = 595.0, ph = 842.0;
-        if (page)
-        {
-            poppler_page_get_size(page, &pw, &ph);
-            g_object_unref(page);
-        }
+        double pw, ph;
+        get_cached_page_dims(state, i, &pw, &ph);
         double scale = target_w / pw;
         double rw = pw * scale;
         double rh = ph * scale;
         double px = MAX(16.0, ((double)width - rw) / 2.0);
 
-        /* Cull off-screen pages for smooth 60fps scrolling on large PDFs */
-        if (cur_y + rh >= scroll_y - 200.0 && cur_y <= scroll_y + vp_h + 200.0)
-            render_single_sheet(state, cr, i, px, cur_y, rw, rh, scale);
+        if (cur_y + rh >= scroll_y - 120.0 && cur_y <= scroll_y + vp_h + 120.0)
+            render_single_sheet(state, cr, i, px, cur_y, rw, rh);
 
         cur_y += rh + gap;
     }
@@ -228,24 +317,22 @@ gboolean pdf_export_signed(PdfState *state, const char *out_path, GError **error
             continue;
 
         double pw = 595.0, ph = 842.0;
-        poppler_page_get_size(page, &pw, &ph);
-        cairo_pdf_surface_set_size(pdf_surf, pw, ph);
 
-        cairo_save(cr);
-        cairo_rectangle(cr, 0, 0, pw, ph);
-        cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
-        cairo_fill(cr);
-        poppler_page_render_for_printing(page, cr);
-        cairo_restore(cr);
-
-        if (state->sig_placed && state->sig_surface && state->sig_page == i)
-        {
-            int sw_px = cairo_image_surface_get_width(state->sig_surface);
-            int sh_px = cairo_image_surface_get_height(state->sig_surface);
-            if (sw_px > 0 && sh_px > 0)
-            {
-                double disp_w = pw * 0.28 * state->sig_scale;
-
+poppler_page_get_size(page, &pw, &ph);
+cairo_pdf_surface_set_size(pdf_surf, pw, ph);
+cairo_save(cr);
+cairo_rectangle(cr, 0, 0, pw, ph);
+cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+cairo_fill(cr);
+poppler_page_render_for_printing(page, cr);
+cairo_restore(cr);
+if (state->sig_placed && state->sig_surface && state->sig_page == i)
+{
+int sw_px = cairo_image_surface_get_width(state->sig_surface);
+int sh_px = cairo_image_surface_get_height(state->sig_surface);
+if (sw_px > 0 && sh_px > 0)
+{
+double disp_w = pw * 0.28 * state->sig_scale;
 double disp_h = disp_w * ((double)sh_px / (double)sw_px);
 double sx = state->sig_norm_x * pw;
 double sy = state->sig_norm_y * ph;
@@ -269,6 +356,7 @@ void pdf_doc_cleanup(PdfState *state)
 {
 if (!state)
 return;
+pdf_clear_page_cache(state);
 if (state->doc)
 {
 g_object_unref(state->doc);
@@ -284,6 +372,10 @@ if (state->pad_surface)
 cairo_surface_destroy(state->pad_surface);
 state->pad_surface = NULL;
 }
+g_free(state->page_widths);
+state->page_widths = NULL;
+g_free(state->page_heights);
+state->page_heights = NULL;
 g_free(state->current_path);
 state->current_path = NULL;
 }

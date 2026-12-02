@@ -6,6 +6,16 @@
 #include <cairo-pdf.h>
 #include "blurred_theme.h"
 
+#define PDF_CACHE_SLOTS 8
+
+typedef struct {
+    int page_idx;
+    int width_px;
+    int height_px;
+    guint64 last_used;
+    cairo_surface_t *surface;
+} PdfPageCacheSlot;
+
 typedef struct {
     GtkApplication *app;
     GtkWidget *window;
@@ -25,6 +35,12 @@ typedef struct {
     int current_page;
     double zoom;
     gboolean single_page_mode;
+
+    /* Cached page dimensions & rendered page bitmap LRU cache */
+    double *page_widths;
+    double *page_heights;
+    PdfPageCacheSlot cache[PDF_CACHE_SLOTS];
+    guint64 cache_clock;
 
     /* Interactive Signature Overlay State */
     cairo_surface_t *sig_surface;
