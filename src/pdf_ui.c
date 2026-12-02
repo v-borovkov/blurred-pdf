@@ -689,7 +689,7 @@ void activate_pdf(GtkApplication *app, gpointer user_data)
     gtk_widget_add_controller(overlay, GTK_EVENT_CONTROLLER(resize_click));
 
     GtkWidget *bg = gtk_drawing_area_new();
-    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(bg), on_draw_pdf_chrome, NULL, NULL);
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(bg), on_draw_pdf_bg, NULL, NULL);
     blurred_theme_register_canvas(bg);
     gtk_overlay_set_child(GTK_OVERLAY(overlay), bg);
 
@@ -839,7 +839,13 @@ g_signal_connect(sctrl, "scroll", G_CALLBACK(on_canvas_scroll), state);
 gtk_widget_add_controller(scroll, sctrl);
 
 gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), canvas);
-gtk_box_append(GTK_BOX(root), scroll);
+GtkWidget *chrome = gtk_drawing_area_new();
+gtk_widget_set_can_target(chrome, FALSE);
+gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(chrome), on_draw_pdf_chrome, NULL, NULL);
+blurred_theme_register_canvas(chrome);
+
+gtk_overlay_add_overlay(GTK_OVERLAY(overlay), scroll);
+gtk_overlay_add_overlay(GTK_OVERLAY(overlay), chrome);
 gtk_overlay_add_overlay(GTK_OVERLAY(overlay), root);
 gtk_overlay_set_measure_overlay(GTK_OVERLAY(overlay), root, TRUE);
 gtk_window_set_child(GTK_WINDOW(win), overlay);

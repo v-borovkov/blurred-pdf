@@ -65,7 +65,7 @@ static void cairo_concave_header_path(cairo_t *cr, double x, double y, double w,
     cairo_close_path(cr);
 }
 
-void on_draw_pdf_chrome(GtkDrawingArea *area, cairo_t *cr, int width, int height, gpointer data)
+void on_draw_pdf_bg(GtkDrawingArea *area, cairo_t *cr, int width, int height, gpointer data)
 {
     (void)data;
     if (width <= 0 || height <= 0)
@@ -109,9 +109,8 @@ void on_draw_pdf_chrome(GtkDrawingArea *area, cairo_t *cr, int width, int height
 
     cairo_save(cr);
     build_squircle_path(cr, x + 1.0, y + 1.0, w - 2.0, h - 2.0, rx, ry, n);
-    cairo_clip_preserve(cr);
+    cairo_clip(cr);
 
-    /* Deep Charcoal / Alabaster Content Card (identical to blurred-files) */
     cairo_pattern_t *card_grad = cairo_pattern_create_linear(x, y, x, y + h);
     if (bt->is_light)
     {
@@ -124,10 +123,56 @@ void on_draw_pdf_chrome(GtkDrawingArea *area, cairo_t *cr, int width, int height
         cairo_pattern_add_color_stop_rgb(card_grad, 1.0, 26.0 / 255.0, 30.0 / 255.0, 40.0 / 255.0);
     }
     cairo_set_source(cr, card_grad);
-    cairo_fill(cr);
+    cairo_paint(cr);
     cairo_pattern_destroy(card_grad);
+    cairo_restore(cr);
+}
 
-    /* Concave-Bottom 3D Sculpted Header (exact match to blurred-files) */
+void on_draw_pdf_chrome(GtkDrawingArea *area, cairo_t *cr, int width, int height, gpointer data)
+{
+    (void)data;
+    if (width <= 0 || height <= 0)
+        return;
+
+    GtkWidget *toplevel = area ? gtk_widget_get_ancestor(GTK_WIDGET(area), GTK_TYPE_WINDOW) : NULL;
+    gboolean is_max = (toplevel && GTK_IS_WINDOW(toplevel)) ? gtk_window_is_maximized(GTK_WINDOW(toplevel)) : FALSE;
+
+    const BlurredSharedTheme *bt = blurred_theme_get();
+    double pad = is_max ? 0.0 : ((bt->shadow_enabled && bt->shadow_intensity > 0.01) ? 14.0 : 2.0);
+    double x = pad, y = pad;
+    double w = (double)width - pad * 2.0;
+    double h = (double)height - pad * 2.0;
+    if (w <= 0 || h <= 0)
+        return;
+
+    double rx = is_max ? 0.0 : (w * bt->rx_ratio);
+    double ry = is_max ? 0.0 : bt->ry;
+    double n = bt->exponent_n;
+
+    cairo_set_antialias(cr, CAIRO_ANTIALIAS_BEST);
+    cairo_save(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
+    cairo_paint(cr);
+    cairo_restore(cr);
+
+    /* Mask out anything outside the superellipse silhouette so scrolled PDF pages never poke past corners */
+    if (!is_max)
+    {
+        cairo_save(cr);
+        cairo_rectangle(cr, 0, 0, width, height);
+        build_squircle_path(cr, x + 1.0, y + 1.0, w - 2.0, h - 2.0, rx, ry, n);
+        cairo_set_fill_rule(cr, CAIRO_FILL_RULE_EVEN_ODD);
+        cairo_clip(cr);
+        cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
+        cairo_paint(cr);
+        cairo_restore(cr);
+    }
+
+    cairo_save(cr);
+    build_squircle_path(cr, x + 1.0, y + 1.0, w - 2.0, h - 2.0, rx, ry, n);
+    cairo_clip(cr);
+
+    /* Concave-Bottom 3D Sculpted Header above scrolled content */
     double hdr_center_h = 74.0;
     double hdr_ear_dip = 24.0;
 
