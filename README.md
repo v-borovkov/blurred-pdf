@@ -1,5 +1,8 @@
 # Blurred PDF
 
+> **Beta Notice (v0.6.0):** Blurred PDF is currently in active beta. Core viewing, Scroll / 1:1 / Fit page modes, freehand signing, and signed PDF export are functional, while layout refinements and additional annotation tools are still evolving.
+
+
 > **Note:** Blurred PDF is currently in **alpha**. While core features and automated tests are in place, please report any compositor-specific quirks or edge cases via GitHub Issues.
 
 Hardware-accelerated frosted superellipse PDF viewer and interactive signature tool for the **Blurred Desktop Suite** on Wayfire/Wayland.
