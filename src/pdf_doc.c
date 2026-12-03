@@ -269,7 +269,7 @@ void pdf_render_current_page(PdfState *state, cairo_t *cr, int width, int height
         GtkAdjustment *vadj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(state->scroll_win));
         if (vadj)
             scroll_y = gtk_adjustment_get_value(vadj);
-        int sh = gtk_widget_get_height(state->scroll_win);
+        const int sh = gtk_widget_get_height(state->scroll_win);
         if (sh > 20)
             vp_h = (double)sh;
     }

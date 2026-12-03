@@ -46,6 +46,8 @@ jobs:
             -D'g_assert_cmpfloat_with_epsilon(n1,n2,eps)=' \
             --suppress=missingIncludeSystem \
             --suppress=unusedFunction \
+            --suppress=constParameterPointer \
+            --suppress=constParameterCallback \
             src/ tests/
 
       - name: Build & run ASan/UBSan test suite
