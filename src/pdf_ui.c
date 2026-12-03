@@ -700,8 +700,8 @@ void activate_pdf(GtkApplication *app, gpointer user_data)
     GtkWidget *wh = gtk_window_handle_new();
     GtkWidget *header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_widget_set_margin_top(header, 27);
-    gtk_widget_set_margin_start(header, 16);
-    gtk_widget_set_margin_end(header, 16);
+    gtk_widget_set_margin_start(header, 28);
+    gtk_widget_set_margin_end(header, 28);
 
     GtkWidget *open_btn = gtk_button_new_with_label("Open PDF");
     gtk_widget_add_css_class(open_btn, "pdf-pill-btn");
@@ -839,15 +839,20 @@ g_signal_connect(sctrl, "scroll", G_CALLBACK(on_canvas_scroll), state);
 gtk_widget_add_controller(scroll, sctrl);
 
 gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), canvas);
+gtk_widget_set_margin_top(scroll, 86);
+gtk_widget_set_margin_start(scroll, 18);
+gtk_widget_set_margin_end(scroll, 18);
+gtk_widget_set_margin_bottom(scroll, 22);
+
 GtkWidget *chrome = gtk_drawing_area_new();
 gtk_widget_set_can_target(chrome, FALSE);
 gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(chrome), on_draw_pdf_chrome, NULL, NULL);
 blurred_theme_register_canvas(chrome);
 
+gtk_widget_set_valign(root, GTK_ALIGN_START);
 gtk_overlay_add_overlay(GTK_OVERLAY(overlay), scroll);
 gtk_overlay_add_overlay(GTK_OVERLAY(overlay), chrome);
 gtk_overlay_add_overlay(GTK_OVERLAY(overlay), root);
-gtk_overlay_set_measure_overlay(GTK_OVERLAY(overlay), root, TRUE);
 gtk_window_set_child(GTK_WINDOW(win), overlay);
 sync_pdf_toolbar(state);
 gtk_window_present(GTK_WINDOW(win));

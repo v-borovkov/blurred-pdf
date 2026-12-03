@@ -65,6 +65,46 @@ static void cairo_concave_header_path(cairo_t *cr, double x, double y, double w,
     cairo_close_path(cr);
 }
 
+void pdf_clip_canvas_to_squircle(GtkWidget *canvas, cairo_t *cr)
+{
+    if (!canvas || !cr)
+        return;
+    GtkWidget *toplevel = gtk_widget_get_ancestor(canvas, GTK_TYPE_WINDOW);
+    if (!toplevel || !GTK_IS_WINDOW(toplevel))
+        return;
+    if (gtk_window_is_maximized(GTK_WINDOW(toplevel)))
+        return;
+
+    int win_w = gtk_widget_get_width(toplevel);
+    int win_h = gtk_widget_get_height(toplevel);
+    if (win_w <= 40 || win_h <= 40)
+        return;
+
+    const BlurredSharedTheme *bt = blurred_theme_get();
+    double pad = (bt->shadow_enabled && bt->shadow_intensity > 0.01) ? 14.0 : 2.0;
+    double w = (double)win_w - pad * 2.0;
+    double h = (double)win_h - pad * 2.0;
+    if (w <= 0 || h <= 0)
+        return;
+
+    graphene_point_t pt_in = GRAPHENE_POINT_INIT(0.0f, 0.0f);
+    graphene_point_t pt_win;
+    if (!gtk_widget_compute_point(canvas, toplevel, &pt_in, &pt_win))
+        return;
+
+    double rx = w * bt->rx_ratio;
+    double ry = bt->ry;
+    double n = bt->exponent_n;
+
+    build_squircle_path(cr,
+                        (pad + 2.0) - (double)pt_win.x,
+                        (pad + 2.0) - (double)pt_win.y,
+                        w - 4.0,
+                        h - 4.0,
+                        rx, ry, n);
+    cairo_clip(cr);
+}
+
 void on_draw_pdf_bg(GtkDrawingArea *area, cairo_t *cr, int width, int height, gpointer data)
 {
     (void)data;

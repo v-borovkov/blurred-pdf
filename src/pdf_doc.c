@@ -174,6 +174,8 @@ static cairo_surface_t *get_or_render_cached_page(PdfState *state, int page_idx,
 static void render_single_sheet(PdfState *state, cairo_t *cr, int page_idx,
                                 double px, double py, double rw, double rh)
 {
+    cairo_save(cr);
+    pdf_clip_canvas_to_squircle(state->page_canvas, cr);
     const BlurredSharedTheme *bt = blurred_theme_get();
     int w_px = MAX(1, (int)round(rw));
     int h_px = MAX(1, (int)round(rh));
@@ -240,6 +242,7 @@ void pdf_render_current_page(PdfState *state, cairo_t *cr, int width, int height
         cairo_text_extents(cr, msg, &ext);
         cairo_move_to(cr, (width - ext.width) / 2.0, height / 2.0);
         cairo_show_text(cr, msg);
+        cairo_restore(cr);
         return;
     }
 
@@ -259,6 +262,7 @@ void pdf_render_current_page(PdfState *state, cairo_t *cr, int width, int height
         double px = MAX(16.0, ((double)width - rw) / 2.0);
         double py = MAX(14.0, ((double)height - rh) / 2.0);
         render_single_sheet(state, cr, state->current_page, px, py, rw, rh);
+        cairo_restore(cr);
         return;
     }
 
@@ -290,6 +294,7 @@ void pdf_render_current_page(PdfState *state, cairo_t *cr, int width, int height
 
         cur_y += rh + gap;
     }
+    cairo_restore(cr);
 }
 
 gboolean pdf_export_signed(PdfState *state, const char *out_path, GError **error)

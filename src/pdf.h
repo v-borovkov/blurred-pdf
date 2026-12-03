@@ -67,6 +67,7 @@ typedef struct {
 
 /* pdf_squircle.c */
 void on_draw_pdf_bg(GtkDrawingArea *area, cairo_t *cr, int width, int height, gpointer data);
+void pdf_clip_canvas_to_squircle(GtkWidget *canvas, cairo_t *cr);
 void on_draw_pdf_chrome(GtkDrawingArea *area, cairo_t *cr, int width, int height, gpointer data);
 
 /* pdf_doc.c */
