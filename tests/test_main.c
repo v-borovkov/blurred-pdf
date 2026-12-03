@@ -263,6 +263,7 @@ static void test_signature_scale_and_remove(void)
     state.zoom = 1.0;
     state.sig_scale = 1.0;
     state.sig_placed = TRUE;
+    g_assert_true(state.sig_placed);
     state.sig_scale = MAX(0.35, state.sig_scale - 0.15);
     g_assert_cmpfloat_with_epsilon(state.sig_scale, 0.85, 0.001);
     state.sig_scale = MIN(2.4, state.sig_scale + 0.30);
