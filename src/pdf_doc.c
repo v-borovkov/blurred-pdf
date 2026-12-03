@@ -260,7 +260,7 @@ void pdf_render_current_page(PdfState *state, cairo_t *cr, int width, int height
         double rw = pw * scale;
         double rh = ph * scale;
         double px = MAX(16.0, ((double)width - rw) / 2.0);
-        double py = MAX(14.0, ((double)height - rh) / 2.0);
+        double py = 18.0;
         render_single_sheet(state, cr, state->current_page, px, py, rw, rh);
         cairo_restore(cr);
         return;
