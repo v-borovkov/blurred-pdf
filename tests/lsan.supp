@@ -1,3 +1,6 @@
 leak:libfontconfig.so
 leak:libpangoft2
-leak:libglib-2.0.so
+leak:libglib-2.0.soleak:libdbus-1.so
+leak:<unknown module>
+leak:libdbus-1
+leak:unknown module

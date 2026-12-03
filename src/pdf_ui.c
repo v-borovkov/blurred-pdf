@@ -41,12 +41,14 @@ static void sync_pdf_toolbar(PdfState *state)
     if (state->export_btn)
         gtk_widget_set_sensitive(state->export_btn, has_doc && state->sig_placed);
     if (state->sig_controls_box)
-        gtk_widget_set_visible(state->sig_controls_box, has_doc && state->sig_placed);
+        gtk_widget_set_visible(state->sig_controls_box, FALSE);
 
     if (state->mode_btn)
     {
-        gtk_button_set_label(GTK_BUTTON(state->mode_btn),
-                             state->single_page_mode ? "1:1 Page" : "Continuous");
+        const char *m_lbl = (state->view_mode == 2) ? "Fit"
+                          : (state->view_mode == 1) ? "1:1"
+                                                    : "Scroll";
+        gtk_button_set_label(GTK_BUTTON(state->mode_btn), m_lbl);
     }
 
     if (state->page_canvas)
@@ -86,6 +88,25 @@ static gboolean on_canvas_scroll(GtkEventControllerScroll *ctrl, double dx, doub
         sync_pdf_toolbar(state);
         return TRUE;
     }
+    if (state->view_mode == 2 && fabs(dy) > 0.01)
+    {
+        guint64 now = g_get_monotonic_time();
+        if (now - state->last_page_wheel_us >= 120000)
+        {
+            state->last_page_wheel_us = now;
+            if (dy > 0.0 && state->current_page + 1 < state->num_pages)
+            {
+                state->current_page++;
+                sync_pdf_toolbar(state);
+            }
+            else if (dy < 0.0 && state->current_page > 0)
+            {
+                state->current_page--;
+                sync_pdf_toolbar(state);
+            }
+        }
+        return TRUE;
+    }
     return FALSE;
 }
 
@@ -95,17 +116,171 @@ static void on_draw_pdf_page(GtkDrawingArea *area, cairo_t *cr, int width, int h
     pdf_render_current_page((PdfState *)user_data, cr, width, height);
 }
 
-/* Dragging placed signature directly on the PDF canvas */
+/* Dragging or clicking to place signature freely on any PDF page */
+static gboolean page_coords_at_canvas_y(PdfState *state, double canvas_y, int *out_page, double *out_rw, double *out_rh, double *out_page_top_y)
+{
+    if (!state || !state->doc || state->num_pages <= 0 || !state->page_canvas)
+        return FALSE;
+
+    int cw = gtk_widget_get_width(state->page_canvas);
+    int ch = gtk_widget_get_height(state->page_canvas);
+    int vp_w = state->scroll_win ? gtk_widget_get_width(state->scroll_win) : cw;
+    if (vp_w <= 64) vp_w = cw;
+    double target_w = MAX(220.0, ((double)vp_w - 48.0) * state->zoom);
+
+    if (state->view_mode == 2)
+    {
+        double pw, ph;
+        pdf_get_page_dims(state, state->current_page, &pw, &ph);
+        int vp_h = state->scroll_win ? gtk_widget_get_height(state->scroll_win) : ch;
+        if (vp_h <= 64) vp_h = ch;
+        double avail_w = MAX(200.0, (double)vp_w - 48.0);
+        double avail_h = MAX(200.0, (double)vp_h - 24.0);
+        double scale = MIN(avail_w / pw, avail_h / ph) * state->zoom;
+        double rw = pw * scale;
+        double rh = ph * scale;
+        double py = MAX(10.0, ((double)ch - rh) / 2.0);
+        if (out_page) *out_page = state->current_page;
+        if (out_rw) *out_rw = rw;
+        if (out_rh) *out_rh = rh;
+        if (out_page_top_y) *out_page_top_y = py;
+        return TRUE;
+    }
+
+    if (state->view_mode == 1)
+    {
+        double pw, ph;
+        pdf_get_page_dims(state, state->current_page, &pw, &ph);
+        double scale = target_w / pw;
+        if (out_page) *out_page = state->current_page;
+        if (out_rw) *out_rw = pw * scale;
+        if (out_rh) *out_rh = ph * scale;
+        if (out_page_top_y) *out_page_top_y = 18.0;
+        return TRUE;
+    }
+
+    double cur_y = 18.0;
+    const double gap = 18.0;
+    for (int i = 0; i < state->num_pages; i++)
+    {
+        double pw, ph;
+        pdf_get_page_dims(state, i, &pw, &ph);
+        double scale = target_w / pw;
+        double rw = pw * scale;
+        double rh = ph * scale;
+        if (canvas_y <= cur_y + rh + gap * 0.5 || i == state->num_pages - 1)
+        {
+            if (out_page) *out_page = i;
+            if (out_rw) *out_rw = rw;
+            if (out_rh) *out_rh = rh;
+            if (out_page_top_y) *out_page_top_y = cur_y;
+            return TRUE;
+        }
+        cur_y += rh + gap;
+    }
+    return FALSE;
+}
+
+static void on_page_canvas_pressed(GtkGestureClick *gesture, int n_press, double x, double y, gpointer user_data)
+{
+    (void)n_press;
+    PdfState *state = (PdfState *)user_data;
+    if (!state || !state->doc || !state->sig_placed || !state->page_canvas)
+        return;
+
+    int hit_page = state->sig_page;
+    double rw = 500.0, rh = 700.0, page_top = 18.0;
+    if (!page_coords_at_canvas_y(state, y, &hit_page, &rw, &rh, &page_top))
+        return;
+    if (hit_page != state->sig_page)
+        return;
+
+    int cw = gtk_widget_get_width(state->page_canvas);
+    double px = MAX(12.0, ((double)cw - rw) / 2.0);
+    double sig_w = rw * 0.28 * state->sig_scale;
+    double bx = px + state->sig_norm_x * rw - 4.0;
+    double by = page_top + state->sig_norm_y * rh - 4.0;
+    double bw = sig_w + 8.0;
+
+    double dx_del = x - (bx + bw);
+    double dy_del = y - by;
+    if (dx_del * dx_del + dy_del * dy_del <= 20.0 * 20.0)
+    {
+        state->sig_placed = FALSE;
+        state->dragging_sig = FALSE;
+        state->resizing_sig = FALSE;
+        gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+        sync_pdf_toolbar(state);
+    }
+}
+
 static void on_page_drag_begin(GtkGestureDrag *gesture, double start_x, double start_y, gpointer user_data)
 {
     (void)gesture;
     PdfState *state = (PdfState *)user_data;
-    if (!state || !state->doc || !state->sig_placed || state->sig_page != state->current_page)
+    if (!state || !state->doc || !state->sig_placed || !state->page_canvas)
         return;
 
+    int hit_page = state->sig_page;
+    double rw = 500.0, rh = 700.0, page_top = 18.0;
+    if (!page_coords_at_canvas_y(state, start_y, &hit_page, &rw, &rh, &page_top))
+        return;
+
+    int cw = gtk_widget_get_width(state->page_canvas);
+    double px = MAX(12.0, ((double)cw - rw) / 2.0);
+    double aspect = 0.375;
+    if (state->sig_surface)
+    {
+        int sw_px = cairo_image_surface_get_width(state->sig_surface);
+        int sh_px = cairo_image_surface_get_height(state->sig_surface);
+        if (sw_px > 0 && sh_px > 0)
+            aspect = (double)sh_px / (double)sw_px;
+    }
+    double sig_w = rw * 0.28 * state->sig_scale;
+    double sig_h = sig_w * aspect;
+    double cur_sx = px + state->sig_norm_x * rw;
+    double cur_sy = page_top + state->sig_norm_y * rh;
+    double bx = cur_sx - 4.0, by = cur_sy - 4.0, bw = sig_w + 8.0, bh = sig_h + 8.0;
+
+    state->dragging_sig = FALSE;
+    state->resizing_sig = FALSE;
+
+    if (hit_page == state->sig_page)
+    {
+        double dx_del = start_x - (bx + bw);
+        double dy_del = start_y - by;
+        if (dx_del * dx_del + dy_del * dy_del <= 16.0 * 16.0)
+        {
+            state->sig_placed = FALSE;
+            sync_pdf_toolbar(state);
+            return;
+        }
+
+        double dx_res = start_x - (bx + bw);
+        double dy_res = start_y - (by + bh);
+        if (dx_res * dx_res + dy_res * dy_res <= 18.0 * 18.0)
+        {
+            state->resizing_sig = TRUE;
+            state->drag_start_x = rw;
+            state->drag_start_y = rh;
+            state->drag_orig_sig_scale = state->sig_scale;
+            return;
+        }
+    }
+
+    state->sig_page = hit_page;
+    state->current_page = hit_page;
     state->dragging_sig = TRUE;
-    state->drag_start_x = start_x;
-    state->drag_start_y = start_y;
+    state->drag_start_x = rw;
+    state->drag_start_y = rh;
+
+    if (start_x < bx || start_x > bx + bw || start_y < by || start_y > by + bh)
+    {
+        state->sig_norm_x = CLAMP((start_x - px - sig_w * 0.5) / rw, 0.0, MAX(0.05, 1.0 - (sig_w / rw)));
+        state->sig_norm_y = CLAMP((start_y - page_top - sig_h * 0.5) / rh, 0.0, MAX(0.05, 1.0 - (sig_h / rh)));
+        gtk_widget_queue_draw(state->page_canvas);
+    }
+
     state->drag_orig_norm_x = state->sig_norm_x;
     state->drag_orig_norm_y = state->sig_norm_y;
 }
@@ -114,16 +289,29 @@ static void on_page_drag_update(GtkGestureDrag *gesture, double offset_x, double
 {
     (void)gesture;
     PdfState *state = (PdfState *)user_data;
-    if (!state || !state->dragging_sig || !state->page_canvas)
+    if (!state || !state->page_canvas)
         return;
 
-    int cw = gtk_widget_get_width(state->page_canvas);
-    int ch = gtk_widget_get_height(state->page_canvas);
-    if (cw <= 40 || ch <= 40)
+    double rw = MAX(120.0, state->drag_start_x);
+    double rh = MAX(120.0, state->drag_start_y);
+
+    if (state->resizing_sig)
+    {
+        double base_w = rw * 0.28;
+        double delta_scale = offset_x / MAX(40.0, base_w);
+        state->sig_scale = CLAMP(state->drag_orig_sig_scale + delta_scale, 0.25, 2.8);
+        gtk_widget_queue_draw(state->page_canvas);
+        return;
+    }
+
+    if (!state->dragging_sig)
         return;
 
-    state->sig_norm_x = CLAMP(state->drag_orig_norm_x + offset_x / (double)(cw * 0.72), 0.02, 0.85);
-    state->sig_norm_y = CLAMP(state->drag_orig_norm_y + offset_y / (double)(ch * 0.88), 0.02, 0.90);
+    double max_nx = MAX(0.05, 1.0 - 0.28 * state->sig_scale);
+    double max_ny = MAX(0.05, 1.0 - (0.28 * 0.375 * state->sig_scale * (rw / rh)));
+
+    state->sig_norm_x = CLAMP(state->drag_orig_norm_x + offset_x / rw, 0.0, max_nx);
+    state->sig_norm_y = CLAMP(state->drag_orig_norm_y + offset_y / rh, 0.0, max_ny);
     gtk_widget_queue_draw(state->page_canvas);
 }
 
@@ -131,12 +319,15 @@ static void on_page_drag_end(GtkGestureDrag *gesture, double offset_x, double of
 {
     (void)gesture;
     (void)offset_x;
-    (void)offset_y;
-    PdfState *state = (PdfState *)user_data;
-    if (state)
-        state->dragging_sig = FALSE;
-}
 
+(void)offset_y;
+PdfState *state = (PdfState *)user_data;
+if (state)
+{
+state->dragging_sig = FALSE;
+state->resizing_sig = FALSE;
+}
+}
 /* Interactive Signature Pad Dialog */
 static void on_draw_sig_pad(GtkDrawingArea *area, cairo_t *cr, int width, int height, gpointer user_data)
 {
@@ -164,6 +355,8 @@ static void on_pad_drag_begin(GtkGestureDrag *g, double sx, double sy, gpointer 
     (void)g;
     PdfState *state = (PdfState *)user_data;
     state->pad_drawing = TRUE;
+    state->pad_start_x = sx;
+    state->pad_start_y = sy;
     state->pad_last_x = sx;
     state->pad_last_y = sy;
 }
@@ -174,8 +367,8 @@ static void on_pad_drag_update(GtkGestureDrag *g, double ox, double oy, gpointer
     if (!state->pad_drawing || !state->pad_surface)
         return;
 
-    double nx = state->pad_last_x + ox;
-    double ny = state->pad_last_y + oy;
+    double nx = state->pad_start_x + ox;
+    double ny = state->pad_start_y + oy;
 
     cairo_t *cr = cairo_create(state->pad_surface);
     cairo_set_antialias(cr, CAIRO_ANTIALIAS_BEST);
@@ -224,6 +417,29 @@ static void on_pad_ink_black(GtkButton *b, gpointer u) { (void)b; gdk_rgba_parse
 static void on_pad_ink_blue(GtkButton *b, gpointer u)  { (void)b; gdk_rgba_parse(&((PdfState *)u)->pad_ink_color, "#1D4ED8"); }
 static void on_pad_ink_red(GtkButton *b, gpointer u)   { (void)b; gdk_rgba_parse(&((PdfState *)u)->pad_ink_color, "#B91C1C"); }
 
+static void on_pad_cancel_clicked(GtkButton *btn, gpointer user_data)
+{
+    (void)user_data;
+    GtkWindow *dlg = g_object_get_data(G_OBJECT(btn), "pad-dialog");
+    if (dlg)
+        gtk_window_destroy(dlg);
+}
+
+static gboolean on_pad_key_pressed(GtkEventControllerKey *ctrl, guint keyval, guint keycode, GdkModifierType mods, gpointer user_data)
+{
+    (void)ctrl;
+    (void)keycode;
+    (void)mods;
+    if (keyval == GDK_KEY_Escape)
+    {
+        GtkWindow *dlg = GTK_WINDOW(user_data);
+        if (dlg)
+            gtk_window_destroy(dlg);
+        return TRUE;
+    }
+    return FALSE;
+}
+
 static void on_pad_apply_clicked(GtkButton *btn, gpointer user_data)
 {
     PdfState *state = (PdfState *)user_data;
@@ -241,10 +457,25 @@ static void on_pad_apply_clicked(GtkButton *btn, gpointer user_data)
         cairo_destroy(cr);
 
         state->sig_placed = TRUE;
-        state->sig_page = state->current_page;
-        state->sig_norm_x = 0.56;
-        state->sig_norm_y = 0.78;
         state->sig_scale = 1.0;
+        state->sig_norm_x = 0.36;
+        state->sig_norm_y = 0.32;
+        state->sig_page = state->current_page;
+        if (state->view_mode == 0 && state->scroll_win && state->page_canvas)
+        {
+            GtkAdjustment *vadj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(state->scroll_win));
+            double scroll_y = vadj ? gtk_adjustment_get_value(vadj) : 0.0;
+            int vp_h = gtk_widget_get_height(state->scroll_win);
+            double mid_y = scroll_y + (vp_h > 40 ? vp_h * 0.42 : 240.0);
+            int vis_page = state->current_page;
+            double rw = 500.0, rh = 700.0, page_top = 18.0;
+            if (page_coords_at_canvas_y(state, mid_y, &vis_page, &rw, &rh, &page_top))
+            {
+                state->sig_page = vis_page;
+                state->current_page = vis_page;
+                state->sig_norm_y = CLAMP((mid_y - page_top) / MAX(100.0, rh) - 0.06, 0.08, 0.82);
+            }
+        }
         sync_pdf_toolbar(state);
     }
 
@@ -262,27 +493,58 @@ static void on_open_sign_pad_clicked(GtkButton *btn, gpointer user_data)
 
     if (state->pad_surface)
         cairo_surface_destroy(state->pad_surface);
-    state->pad_surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 460, 180);
+    state->pad_surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 480, 180);
     gdk_rgba_parse(&state->pad_ink_color, "#1D4ED8");
 
     GtkWidget *dlg = gtk_window_new();
     gtk_window_set_title(GTK_WINDOW(dlg), "Draw Signature");
+    gtk_window_set_decorated(GTK_WINDOW(dlg), FALSE);
     gtk_window_set_transient_for(GTK_WINDOW(dlg), GTK_WINDOW(state->window));
     gtk_window_set_modal(GTK_WINDOW(dlg), TRUE);
-    gtk_window_set_default_size(GTK_WINDOW(dlg), 500, 290);
+    gtk_window_set_default_size(GTK_WINDOW(dlg), 560, 330);
+    gtk_widget_add_css_class(dlg, "blurred-pdf-window");
 
-    GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
-    gtk_widget_set_margin_start(vbox, 16);
-    gtk_widget_set_margin_end(vbox, 16);
-    gtk_widget_set_margin_top(vbox, 14);
-    gtk_widget_set_margin_bottom(vbox, 14);
+    GtkWidget *overlay = gtk_overlay_new();
+    GtkWidget *bg = gtk_drawing_area_new();
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(bg), on_draw_pdf_bg, NULL, NULL);
+    blurred_theme_register_canvas(bg);
+    gtk_overlay_set_child(GTK_OVERLAY(overlay), bg);
 
-    GtkWidget *hint = gtk_label_new("Draw your signature below, then click \"Place on PDF\" (drag it anywhere on the page)");
+    GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 14);
+    gtk_widget_set_margin_start(vbox, 44);
+    gtk_widget_set_margin_end(vbox, 44);
+    gtk_widget_set_margin_top(vbox, 36);
+    gtk_widget_set_margin_bottom(vbox, 38);
+
+    GtkWidget *wh = gtk_window_handle_new();
+    GtkWidget *top_hdr = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    GtkWidget *title = gtk_label_new("Draw Signature");
+    gtk_widget_add_css_class(title, "pdf-title");
+    gtk_widget_set_halign(title, GTK_ALIGN_START);
+    gtk_widget_set_hexpand(title, TRUE);
+
+    GtkWidget *cls_b = gtk_button_new_from_icon_name("window-close-symbolic");
+    gtk_widget_add_css_class(cls_b, "pdf-win-btn");
+    gtk_widget_set_size_request(cls_b, 30, 30);
+    g_object_set_data(G_OBJECT(cls_b), "pad-dialog", dlg);
+    g_signal_connect(cls_b, "clicked", G_CALLBACK(on_pad_cancel_clicked), state);
+
+    gtk_box_append(GTK_BOX(top_hdr), title);
+    gtk_box_append(GTK_BOX(top_hdr), cls_b);
+    gtk_window_handle_set_child(GTK_WINDOW_HANDLE(wh), top_hdr);
+    gtk_box_append(GTK_BOX(vbox), wh);
+
+    GtkWidget *hint = gtk_label_new("Draw below, then click \"Place on PDF\" and drag it anywhere on the page");
+    gtk_widget_add_css_class(hint, "pdf-meta-lbl");
     gtk_widget_set_halign(hint, GTK_ALIGN_START);
     gtk_box_append(GTK_BOX(vbox), hint);
 
+    GtkWidget *pad_frame = gtk_frame_new(NULL);
+    gtk_widget_add_css_class(pad_frame, "pdf-sign-pad-frame");
+    gtk_widget_set_overflow(pad_frame, GTK_OVERFLOW_HIDDEN);
+
     GtkWidget *da = gtk_drawing_area_new();
-    gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(da), 460);
+    gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(da), 480);
     gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(da), 180);
     gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(da), on_draw_sig_pad, state, NULL);
 
@@ -291,15 +553,27 @@ static void on_open_sign_pad_clicked(GtkButton *btn, gpointer user_data)
     g_signal_connect(drag, "drag-update", G_CALLBACK(on_pad_drag_update), state);
     g_signal_connect(drag, "drag-end", G_CALLBACK(on_pad_drag_end), state);
     gtk_widget_add_controller(da, GTK_EVENT_CONTROLLER(drag));
-    gtk_box_append(GTK_BOX(vbox), da);
+    gtk_frame_set_child(GTK_FRAME(pad_frame), da);
+    gtk_box_append(GTK_BOX(vbox), pad_frame);
+
+    GtkEventController *pkc = gtk_event_controller_key_new();
+    g_signal_connect(pkc, "key-pressed", G_CALLBACK(on_pad_key_pressed), dlg);
+    gtk_widget_add_controller(dlg, pkc);
 
     GtkWidget *bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-    GtkWidget *b_blk = gtk_button_new_with_label("Black Ink");
-    GtkWidget *b_blu = gtk_button_new_with_label("Blue Ink");
-    GtkWidget *b_red = gtk_button_new_with_label("Red Ink");
+    GtkWidget *b_blk = gtk_button_new_with_label("Black");
+    GtkWidget *b_blu = gtk_button_new_with_label("Blue");
+    GtkWidget *b_red = gtk_button_new_with_label("Red");
     GtkWidget *b_clr = gtk_button_new_with_label("Clear");
+    GtkWidget *b_can = gtk_button_new_with_label("Cancel");
     GtkWidget *b_ok  = gtk_button_new_with_label("Place on PDF");
-    gtk_widget_add_css_class(b_ok, "suggested-action");
+
+    gtk_widget_add_css_class(b_blk, "pdf-pill-btn");
+    gtk_widget_add_css_class(b_blu, "pdf-pill-btn");
+    gtk_widget_add_css_class(b_red, "pdf-pill-btn");
+    gtk_widget_add_css_class(b_clr, "pdf-pill-btn");
+    gtk_widget_add_css_class(b_can, "pdf-pill-btn");
+    gtk_widget_add_css_class(b_ok, "pdf-primary-btn");
 
     GtkWidget *sp = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     gtk_widget_set_hexpand(sp, TRUE);
@@ -309,19 +583,24 @@ static void on_open_sign_pad_clicked(GtkButton *btn, gpointer user_data)
     g_signal_connect(b_red, "clicked", G_CALLBACK(on_pad_ink_red), state);
     g_object_set_data(G_OBJECT(b_clr), "pad-canvas", da);
     g_signal_connect(b_clr, "clicked", G_CALLBACK(on_pad_clear_clicked), state);
+    g_object_set_data(G_OBJECT(b_can), "pad-dialog", dlg);
+    g_signal_connect(b_can, "clicked", G_CALLBACK(on_pad_cancel_clicked), state);
     g_object_set_data(G_OBJECT(b_ok), "pad-dialog", dlg);
     g_signal_connect(b_ok, "clicked", G_CALLBACK(on_pad_apply_clicked), state);
 
     gtk_box_append(GTK_BOX(bar), b_blk);
     gtk_box_append(GTK_BOX(bar), b_blu);
+    gtk_box_append(GTK_BOX(bar), b_red);
+    gtk_box_append(GTK_BOX(bar), b_clr);
+    gtk_box_append(GTK_BOX(bar), sp);
+    gtk_box_append(GTK_BOX(bar), b_can);
+    gtk_box_append(GTK_BOX(bar), b_ok);
+    gtk_box_append(GTK_BOX(vbox), bar);
 
-gtk_box_append(GTK_BOX(bar), b_red);
-gtk_box_append(GTK_BOX(bar), b_clr);
-gtk_box_append(GTK_BOX(bar), sp);
-gtk_box_append(GTK_BOX(bar), b_ok);
-gtk_box_append(GTK_BOX(vbox), bar);
-gtk_window_set_child(GTK_WINDOW(dlg), vbox);
-gtk_window_present(GTK_WINDOW(dlg));
+    gtk_overlay_add_overlay(GTK_OVERLAY(overlay), vbox);
+    gtk_overlay_set_measure_overlay(GTK_OVERLAY(overlay), vbox, TRUE);
+    gtk_window_set_child(GTK_WINDOW(dlg), overlay);
+    gtk_window_present(GTK_WINDOW(dlg));
 }
 
 static void on_open_dialog_finish(GObject *src, GAsyncResult *res, gpointer user_data)
@@ -408,15 +687,21 @@ static void on_toggle_view_mode_clicked(GtkButton *b, gpointer u)
 {
     (void)b;
     PdfState *s = (PdfState *)u;
-    s->single_page_mode = !s->single_page_mode;
+    s->view_mode = (s->view_mode + 1) % 3;
     sync_pdf_toolbar(s);
 }
 
 static void on_vscroll_value_changed(GtkAdjustment *adj, gpointer u)
 {
     PdfState *s = (PdfState *)u;
-    if (!s || !s->doc || s->num_pages <= 0 || s->single_page_mode)
+    if (!s || !s->doc || s->num_pages <= 0)
         return;
+    if (s->view_mode != 0)
+    {
+        if (s->page_canvas)
+            gtk_widget_queue_draw(s->page_canvas);
+        return;
+    }
     double val = gtk_adjustment_get_value(adj);
     double upper = MAX(1.0, gtk_adjustment_get_upper(adj));
     int est_page = CLAMP((int)((val / upper) * (double)s->num_pages), 0, s->num_pages - 1);
@@ -668,8 +953,8 @@ void activate_pdf(GtkApplication *app, gpointer user_data)
     GtkWidget *win = gtk_application_window_new(app);
     gtk_window_set_title(GTK_WINDOW(win), "Blurred PDF");
     gtk_window_set_decorated(GTK_WINDOW(win), FALSE);
-    gtk_window_set_default_size(GTK_WINDOW(win), 980, 740);
-    gtk_widget_set_size_request(win, 820, 600);
+    gtk_window_set_default_size(GTK_WINDOW(win), 1080, 760);
+    gtk_widget_set_size_request(win, 920, 600);
     gtk_widget_add_css_class(win, "blurred-pdf-window");
     state->window = win;
     g_signal_connect(win, "destroy", G_CALLBACK(on_pdf_destroy), state);
@@ -695,15 +980,19 @@ void activate_pdf(GtkApplication *app, gpointer user_data)
 
     GtkWidget *root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
     gtk_widget_add_css_class(root, "pdf-root-box");
+    gtk_widget_set_hexpand(root, TRUE);
+    gtk_widget_set_halign(root, GTK_ALIGN_FILL);
 
     /* Concave Frosted Header Bar */
     GtkWidget *wh = gtk_window_handle_new();
-    GtkWidget *header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_hexpand(wh, TRUE);
+    GtkWidget *header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_widget_set_hexpand(header, TRUE);
     gtk_widget_set_margin_top(header, 27);
-    gtk_widget_set_margin_start(header, 28);
+    gtk_widget_set_margin_start(header, 22);
     gtk_widget_set_margin_end(header, 28);
 
-    GtkWidget *open_btn = gtk_button_new_with_label("Open PDF");
+    GtkWidget *open_btn = gtk_button_new_with_label("Open");
     gtk_widget_add_css_class(open_btn, "pdf-pill-btn");
     gtk_widget_set_valign(open_btn, GTK_ALIGN_CENTER);
     g_signal_connect(open_btn, "clicked", G_CALLBACK(on_open_pdf_clicked), state);
@@ -739,19 +1028,19 @@ void activate_pdf(GtkApplication *app, gpointer user_data)
     g_signal_connect(zm_in, "clicked", G_CALLBACK(on_zoom_in_clicked), state);
     state->zoom_label = zm_lbl;
 
-    GtkWidget *mode_btn = gtk_button_new_with_label("Continuous");
+    GtkWidget *mode_btn = gtk_button_new_with_label("Scroll");
 gtk_widget_add_css_class(mode_btn, "pdf-pill-btn");
 gtk_widget_set_valign(mode_btn, GTK_ALIGN_CENTER);
 g_signal_connect(mode_btn, "clicked", G_CALLBACK(on_toggle_view_mode_clicked), state);
 state->mode_btn = mode_btn;
 
-GtkWidget *sign_btn = gtk_button_new_with_label("Sign PDF");
+GtkWidget *sign_btn = gtk_button_new_with_label("Sign");
     gtk_widget_add_css_class(sign_btn, "pdf-pill-btn");
     gtk_widget_set_valign(sign_btn, GTK_ALIGN_CENTER);
     g_signal_connect(sign_btn, "clicked", G_CALLBACK(on_open_sign_pad_clicked), state);
     state->sign_btn = sign_btn;
 
-    GtkWidget *exp_btn = gtk_button_new_with_label("Export Signed");
+    GtkWidget *exp_btn = gtk_button_new_with_label("Export");
     gtk_widget_add_css_class(exp_btn, "pdf-primary-btn");
     gtk_widget_set_valign(exp_btn, GTK_ALIGN_CENTER);
     g_signal_connect(exp_btn, "clicked", G_CALLBACK(on_export_pdf_clicked), state);
@@ -827,7 +1116,13 @@ gtk_widget_set_vexpand(canvas, TRUE);
 gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(canvas), on_draw_pdf_page, state, NULL);
 blurred_theme_register_canvas(canvas);
 state->page_canvas = canvas;
+GtkGesture *pclick = gtk_gesture_click_new();
+gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(pclick), GDK_BUTTON_PRIMARY);
+g_signal_connect(pclick, "pressed", G_CALLBACK(on_page_canvas_pressed), state);
+gtk_widget_add_controller(canvas, GTK_EVENT_CONTROLLER(pclick));
+
 GtkGesture *pdrag = gtk_gesture_drag_new();
+gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(pdrag), GDK_BUTTON_PRIMARY);
 g_signal_connect(pdrag, "drag-begin", G_CALLBACK(on_page_drag_begin), state);
 g_signal_connect(pdrag, "drag-update", G_CALLBACK(on_page_drag_update), state);
 g_signal_connect(pdrag, "drag-end", G_CALLBACK(on_page_drag_end), state);
@@ -840,9 +1135,9 @@ gtk_widget_add_controller(scroll, sctrl);
 
 gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), canvas);
 gtk_widget_set_margin_top(scroll, 86);
-gtk_widget_set_margin_start(scroll, 18);
-gtk_widget_set_margin_end(scroll, 18);
-gtk_widget_set_margin_bottom(scroll, 22);
+gtk_widget_set_margin_start(scroll, 22);
+gtk_widget_set_margin_end(scroll, 22);
+gtk_widget_set_margin_bottom(scroll, 50);
 
 GtkWidget *chrome = gtk_drawing_area_new();
 gtk_widget_set_can_target(chrome, FALSE);

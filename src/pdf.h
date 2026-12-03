@@ -34,7 +34,8 @@ typedef struct {
     int num_pages;
     int current_page;
     double zoom;
-    gboolean single_page_mode;
+    int view_mode; /* 0 = Continuous, 1 = 1:1 Page, 2 = Fit Page */
+    guint64 last_page_wheel_us;
 
     /* Cached page dimensions & rendered page bitmap LRU cache */
     double *page_widths;
@@ -52,6 +53,8 @@ typedef struct {
 
     /* Drag state for moving signature on page */
     gboolean dragging_sig;
+    gboolean resizing_sig;
+    double drag_orig_sig_scale;
     double drag_start_x;
     double drag_start_y;
     double drag_orig_norm_x;
@@ -61,6 +64,8 @@ typedef struct {
     cairo_surface_t *pad_surface;
     GdkRGBA pad_ink_color;
     gboolean pad_drawing;
+    double pad_start_x;
+    double pad_start_y;
     double pad_last_x;
     double pad_last_y;
 } PdfState;
@@ -72,6 +77,7 @@ void on_draw_pdf_chrome(GtkDrawingArea *area, cairo_t *cr, int width, int height
 
 /* pdf_doc.c */
 gboolean pdf_load_file(PdfState *state, const char *path, GError **error);
+void pdf_get_page_dims(PdfState *state, int page_idx, double *out_w, double *out_h);
 int pdf_compute_total_height(PdfState *state, int viewport_w);
 void pdf_render_current_page(PdfState *state, cairo_t *cr, int width, int height);
 gboolean pdf_export_signed(PdfState *state, const char *out_path, GError **error);

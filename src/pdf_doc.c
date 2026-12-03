@@ -86,6 +86,11 @@ static void get_cached_page_dims(const PdfState *state, int idx, double *pw, dou
     }
 }
 
+void pdf_get_page_dims(PdfState *state, int page_idx, double *out_w, double *out_h)
+{
+    get_cached_page_dims(state, page_idx, out_w, out_h);
+}
+
 int pdf_compute_total_height(PdfState *state, int viewport_w)
 {
     if (!state || !state->doc || state->num_pages <= 0)
@@ -94,7 +99,10 @@ int pdf_compute_total_height(PdfState *state, int viewport_w)
     double target_w = MAX(320.0, (double)viewport_w - 64.0) * state->zoom;
     const double gap = 18.0;
 
-    if (state->single_page_mode)
+    if (state->view_mode == 2)
+        return 0;
+
+    if (state->view_mode == 1)
     {
         double pw, ph;
         get_cached_page_dims(state, state->current_page, &pw, &ph);
@@ -174,8 +182,6 @@ static cairo_surface_t *get_or_render_cached_page(PdfState *state, int page_idx,
 static void render_single_sheet(PdfState *state, cairo_t *cr, int page_idx,
                                 double px, double py, double rw, double rh)
 {
-    cairo_save(cr);
-    pdf_clip_canvas_to_squircle(state->page_canvas, cr);
     const BlurredSharedTheme *bt = blurred_theme_get();
     int w_px = MAX(1, (int)round(rw));
     int h_px = MAX(1, (int)round(rh));
@@ -203,20 +209,48 @@ static void render_single_sheet(PdfState *state, cairo_t *cr, int page_idx,
             double disp_h = disp_w * ((double)sh_px / (double)sw_px);
             double sx = px + state->sig_norm_x * rw;
             double sy = py + state->sig_norm_y * rh;
+            const double bx = sx - 4.0, by = sy - 4.0, bw = disp_w + 8.0, bh = disp_h + 8.0;
 
             cairo_save(cr);
-            const double dashes[2] = {5.0, 4.0};
-            cairo_set_dash(cr, dashes, 2, 0.0);
-            cairo_rectangle(cr, sx - 4.0, sy - 4.0, disp_w + 8.0, disp_h + 8.0);
-            cairo_set_source_rgba(cr, bt->accent_mid.red, bt->accent_mid.green, bt->accent_mid.blue, 0.85);
-            cairo_set_line_width(cr, 1.5);
-            cairo_stroke(cr);
-            cairo_set_dash(cr, NULL, 0, 0.0);
-
             cairo_translate(cr, sx, sy);
             cairo_scale(cr, disp_w / (double)sw_px, disp_h / (double)sh_px);
             cairo_set_source_surface(cr, state->sig_surface, 0.0, 0.0);
             cairo_paint(cr);
+            cairo_restore(cr);
+
+            cairo_save(cr);
+            const double dashes[2] = {5.0, 4.0};
+            cairo_set_dash(cr, dashes, 2, 0.0);
+            cairo_rectangle(cr, bx, by, bw, bh);
+            cairo_set_source_rgba(cr, bt->accent_mid.red, bt->accent_mid.green, bt->accent_mid.blue, 0.88);
+            cairo_set_line_width(cr, 1.5);
+            cairo_stroke(cr);
+            cairo_set_dash(cr, NULL, 0, 0.0);
+
+            const double rx_x = bx + bw, rx_y = by, hr = 10.5;
+            cairo_set_source_rgba(cr, 0.90, 0.24, 0.28, 0.96);
+            cairo_arc(cr, rx_x, rx_y, hr, 0, 2.0 * G_PI);
+            cairo_fill(cr);
+            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.96);
+            cairo_set_line_width(cr, 1.8);
+            cairo_move_to(cr, rx_x - 3.8, rx_y - 3.8);
+            cairo_line_to(cr, rx_x + 3.8, rx_y + 3.8);
+            cairo_move_to(cr, rx_x + 3.8, rx_y - 3.8);
+            cairo_line_to(cr, rx_x - 3.8, rx_y + 3.8);
+            cairo_stroke(cr);
+
+            const double rz_x = bx + bw, rz_y = by + bh;
+            cairo_set_source_rgba(cr, bt->accent_mid.red, bt->accent_mid.green, bt->accent_mid.blue, 0.98);
+            cairo_arc(cr, rz_x, rz_y, hr, 0, 2.0 * G_PI);
+            cairo_fill(cr);
+            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.96);
+            cairo_set_line_width(cr, 1.8);
+            cairo_move_to(cr, rz_x - 3.8, rz_y - 3.8);
+            cairo_line_to(cr, rz_x + 3.8, rz_y + 3.8);
+            cairo_move_to(cr, rz_x + 0.5, rz_y + 3.8);
+            cairo_line_to(cr, rz_x + 3.8, rz_y + 3.8);
+            cairo_line_to(cr, rz_x + 3.8, rz_y + 0.5);
+            cairo_stroke(cr);
             cairo_restore(cr);
         }
     }
@@ -227,6 +261,8 @@ void pdf_render_current_page(PdfState *state, cairo_t *cr, int width, int height
     if (!state || width <= 10 || height <= 10)
         return;
 
+    cairo_save(cr);
+    pdf_clip_canvas_to_squircle(state->page_canvas, cr);
     const BlurredSharedTheme *bt = blurred_theme_get();
 
     if (!state->doc || state->num_pages <= 0)
@@ -252,7 +288,25 @@ void pdf_render_current_page(PdfState *state, cairo_t *cr, int width, int height
 
     double target_w = MAX(320.0, (double)vp_w - 64.0) * state->zoom;
 
-    if (state->single_page_mode)
+    if (state->view_mode == 2)
+    {
+        double pw, ph;
+        get_cached_page_dims(state, state->current_page, &pw, &ph);
+        int vp_h = state->scroll_win ? gtk_widget_get_height(state->scroll_win) : height;
+        if (vp_h <= 64) vp_h = height;
+        double avail_w = MAX(200.0, (double)vp_w - 48.0);
+        double avail_h = MAX(200.0, (double)vp_h - 24.0);
+        double scale = MIN(avail_w / pw, avail_h / ph) * state->zoom;
+        double rw = pw * scale;
+        double rh = ph * scale;
+        double px = MAX(12.0, ((double)width - rw) / 2.0);
+        double py = MAX(10.0, ((double)height - rh) / 2.0);
+        render_single_sheet(state, cr, state->current_page, px, py, rw, rh);
+        cairo_restore(cr);
+        return;
+    }
+
+    if (state->view_mode == 1)
     {
         double pw, ph;
         get_cached_page_dims(state, state->current_page, &pw, &ph);
